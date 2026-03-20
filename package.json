@@ -3,11 +3,14 @@
   "version": "1.0.0",
   "scripts": {
     "build": "tsc",
-    "start": "tsc && node --enable-source-maps build/index.js"
+    "start": "tsc && node --enable-source-maps build/index.js",
+    "test": "vitest"
   },
   "devDependencies": {
     "@types/node": "^25.5.0",
-    "typescript": "^5.9.3"
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
   },
   "dependencies": {
     "cleye": "^2.3.0",

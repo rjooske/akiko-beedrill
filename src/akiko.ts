@@ -193,6 +193,7 @@ export function whenToString(w: When): string {
 
 export type Slot = { term: Term; when: When };
 
+
 export function slotToString(s: Slot): string {
   return termToString(s.term) + " " + whenToString(s.when);
 }

@@ -1,9 +1,9 @@
 import { cli, command } from "cleye";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { parse } from "node-html-parser";
 import { CourseId, isCourseId } from "./akiko";
-import { exactlyOne } from "./util";
+import { parseSyllabus } from "./parse";
+import type { SyllabusResult } from "./parse";
 
 const fetchSyllabi = command(
   {
@@ -92,19 +92,8 @@ const parseSyllabi = command(
       process.exit(1);
     }
 
-    type Course = {
-      id: CourseId;
-      name: string;
-      credit: string; // TODO
-      expects: string; // TODO, from #grade
-      slots: string; // TODO, from #timetable
-    };
-
-    const spanText = (root: ReturnType<typeof parse>, selector: string): string | undefined =>
-      exactlyOne(root.querySelectorAll(selector))?.textContent.trim();
-
     const files = await fs.readdir(syllabiDir);
-    const courses: Course[] = [];
+    const courses: Extract<SyllabusResult, { kind: "ok" }>[] = [];
     const noSyllabus: CourseId[] = [];
     const badSyllabus: CourseId[] = [];
 
@@ -118,35 +107,16 @@ const parseSyllabi = command(
       }
 
       const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
-      const root = parse(html);
+      const result = parseSyllabus(html);
 
-      if (root.querySelectorAll("h1").some((h) => h.textContent.includes("シラバスが見つかりません"))) {
+      if (result.kind === "not-found") {
         noSyllabus.push(fileId);
-        continue;
-      }
-
-      const id = spanText(root, "span#course");
-      const name = spanText(root, "span#title");
-      const credit = spanText(root, "span#credit");
-      const expects = spanText(root, "span#grade");
-      const slots = spanText(root, "span#timetable");
-
-      const missing = (
-        [["span#course", id], ["span#title", name], ["span#credit", credit], ["span#grade", expects], ["span#timetable", slots]] as const
-      ).filter(([, v]) => v === undefined).map(([s]) => s);
-      if (missing.length > 0) {
-        console.warn(`Bad syllabus ${file}:\n${missing.map((s) => `  ${s}: not exactly one element`).join("\n")}`);
+      } else if (result.kind === "bad") {
+        console.warn(`Bad syllabus ${file}: ${result.reason}`);
         badSyllabus.push(fileId);
-        continue;
+      } else {
+        courses.push(result);
       }
-
-      if (!isCourseId(id!)) {
-        console.warn(`Bad syllabus ${file}: span#course "${id}" does not match filename`);
-        badSyllabus.push(fileId);
-        continue;
-      }
-
-      courses.push({ id: id!, name: name!, credit: credit!, expects: expects!, slots: slots! });
     }
 
     await fs.writeFile(output, JSON.stringify({ courses, noSyllabus, badSyllabus }, null, 2), "utf-8");
