@@ -1,9 +1,11 @@
 import { cli, command } from "cleye";
 import * as fs from "fs/promises";
 import * as path from "path";
+import { parse } from "node-html-parser";
 import { CourseId, isCourseId } from "./akiko";
 import { parseSyllabus } from "./parse";
 import type { SyllabusResult } from "./parse";
+import { exactlyOne } from "./util";
 
 const fetchSyllabi = command(
   {
@@ -124,14 +126,62 @@ const parseSyllabi = command(
   },
 );
 
+const stats = command(
+  {
+    name: "stats",
+    flags: {
+      syllabiDir: {
+        type: String,
+        description: "Directory containing syllabus HTML files",
+        alias: "s",
+      },
+    },
+  },
+  async (argv) => {
+    const { syllabiDir } = argv.flags;
+    if (!syllabiDir) {
+      console.error("Error: --syllabi-dir is required");
+      process.exit(1);
+    }
+
+    const spanText = (root: ReturnType<typeof parse>, selector: string): string | undefined =>
+      exactlyOne(root.querySelectorAll(selector))?.textContent.trim();
+
+    const credits = new Set<string>();
+    const expects = new Set<string>();
+    const slots = new Set<string>();
+
+    for (const file of await fs.readdir(syllabiDir)) {
+      if (!file.endsWith(".html")) continue;
+      const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
+      const root = parse(html);
+      const credit = spanText(root, "span#credit");
+      const grade = spanText(root, "span#grade");
+      const timetable = spanText(root, "span#timetable");
+      if (credit) credits.add(credit);
+      if (grade) expects.add(grade);
+      if (timetable) slots.add(timetable);
+    }
+
+    const sorted = (s: Set<string>) => [...s].sort();
+
+    console.log("=== credits ===");
+    console.log(sorted(credits).join("\n"));
+    console.log("=== expects ===");
+    console.log(sorted(expects).join("\n"));
+    console.log("=== slots ===");
+    console.log(sorted(slots).join("\n"));
+  },
+);
+
 cli(
   {
     name: "akiko-beedrill",
-    commands: [fetchSyllabi, parseSyllabi],
+    commands: [fetchSyllabi, parseSyllabi, stats],
   },
   () => {
     console.error("Usage: akiko-beedrill <command>");
-    console.error("Commands: fetch-syllabi, parse-syllabi");
+    console.error("Commands: fetch-syllabi, parse-syllabi, stats");
     process.exit(1);
   },
 );
