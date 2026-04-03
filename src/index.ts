@@ -95,7 +95,7 @@ const parseSyllabi = command(
     }
 
     const files = await fs.readdir(syllabiDir);
-    const courses: Extract<SyllabusResult, { kind: "ok" }>[] = [];
+    const courses: Omit<Extract<SyllabusResult, { kind: "ok" }>, "kind">[] = [];
     const noSyllabus: CourseId[] = [];
     const badSyllabus: CourseId[] = [];
 
@@ -117,7 +117,8 @@ const parseSyllabi = command(
         console.warn(`Bad syllabus ${file}: ${result.reason}`);
         badSyllabus.push(fileId);
       } else {
-        courses.push(result);
+        const { kind: _, ...course } = result;
+        courses.push(course);
       }
     }
 
