@@ -126,7 +126,7 @@ async function runStats(opts: { syllabiDir: string }) {
 }
 
 async function runDlKdb() {
-  console.log("Launching browser...");
+  console.error("Launching browser...");
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     locale: "ja-JP",
@@ -135,19 +135,19 @@ async function runDlKdb() {
   const page = await context.newPage();
 
   try {
-    console.log("Navigating to https://kdb.tsukuba.ac.jp/");
+    console.error("Navigating to https://kdb.tsukuba.ac.jp/");
     await page.goto("https://kdb.tsukuba.ac.jp/");
 
-    console.log("Waiting for #btnSearch...");
+    console.error("Waiting for #btnSearch...");
     await page.waitForSelector("#btnSearch");
 
-    console.log("Clicking #btnSearch...");
+    console.error("Clicking #btnSearch...");
     await page.click("#btnSearch");
 
-    console.log("Waiting for #btnListDownload to become enabled...");
+    console.error("Waiting for #btnListDownload to become enabled...");
     await page.waitForSelector("#btnListDownload:not([disabled])");
 
-    console.log("Initiating download...");
+    console.error("Initiating download...");
     const [download] = await Promise.all([
       page.waitForEvent("download"),
       page.click("#btnListDownload"),
@@ -156,10 +156,10 @@ async function runDlKdb() {
     const filename = download.suggestedFilename();
     const outputPath = path.resolve(process.cwd(), filename);
 
-    console.log(`Downloading ${filename}...`);
+    console.error(`Downloading ${filename}...`);
     await download.saveAs(outputPath);
 
-    console.log(`Saved to ${outputPath}`);
+    console.log(outputPath);
   } finally {
     await browser.close();
   }
@@ -328,11 +328,19 @@ const kdbToCourseIdsCmd = command(
 cli(
   {
     name: "akiko-beedrill",
-    commands: [fetchSyllabiCmd, parseSyllabiCmd, statsCmd, dlKdbCmd, kdbToCourseIdsCmd],
+    commands: [
+      fetchSyllabiCmd,
+      parseSyllabiCmd,
+      statsCmd,
+      dlKdbCmd,
+      kdbToCourseIdsCmd,
+    ],
   },
   () => {
     console.error("Usage: akiko-beedrill <command>");
-    console.error("Commands: fetch-syllabi, parse-syllabi, stats, dl-kdb, kdb-to-course-ids");
+    console.error(
+      "Commands: fetch-syllabi, parse-syllabi, stats, dl-kdb, kdb-to-course-ids",
+    );
     process.exit(1);
   },
 );
