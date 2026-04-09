@@ -8,7 +8,163 @@ import { parseSyllabus } from "./parse";
 import type { SyllabusResult } from "./parse";
 import { exactlyOne } from "./util";
 
-const fetchSyllabi = command(
+async function runFetchSyllabi(opts: {
+  input: string;
+  year: number;
+  outputDir: string;
+  latest: boolean;
+}) {
+  const { input, year, outputDir, latest } = opts;
+
+  const content = await fs.readFile(input, "utf-8");
+  const courseIds = content
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  await fs.mkdir(outputDir, { recursive: true });
+
+  for (const id of courseIds) {
+    if (!isCourseId(id)) {
+      console.warn(`Skipping invalid course ID: ${id}`);
+      continue;
+    }
+
+    const url = `https://kdb.tsukuba.ac.jp/syllabi/${year}/${id}/jpn/${latest ? "0/" : ""}`;
+    console.log(`Fetching ${url}`);
+
+    const response = await fetch(url);
+    if (!response.ok) {
+      console.error(
+        `Failed to fetch ${id}: ${response.status} ${response.statusText}`,
+      );
+      continue;
+    }
+
+    const html = await response.text();
+    const outPath = path.join(outputDir, `${id}.html`);
+    await fs.writeFile(outPath, html, "utf-8");
+    console.log(`Saved ${outPath}`);
+  }
+}
+
+async function runParseSyllabi(opts: { syllabiDir: string; output: string }) {
+  const { syllabiDir, output } = opts;
+
+  const files = await fs.readdir(syllabiDir);
+  const courses: Omit<Extract<SyllabusResult, { kind: "ok" }>, "kind">[] = [];
+  const noSyllabus: CourseId[] = [];
+  const badSyllabus: CourseId[] = [];
+
+  for (const file of files) {
+    if (!file.endsWith(".html")) continue;
+
+    const fileId = file.slice(0, -".html".length);
+    if (!isCourseId(fileId)) {
+      console.warn(`Skipping ${file}: filename is not a valid course ID`);
+      continue;
+    }
+
+    const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
+    const result = parseSyllabus(html);
+
+    if (result.kind === "not-found") {
+      noSyllabus.push(fileId);
+    } else if (result.kind === "bad") {
+      console.warn(`Bad syllabus ${file}: ${result.reason}`);
+      badSyllabus.push(fileId);
+    } else {
+      const { kind: _, ...course } = result;
+      courses.push(course);
+    }
+  }
+
+  await fs.writeFile(
+    output,
+    JSON.stringify({ courses, noSyllabus, badSyllabus }, null, 2),
+    "utf-8",
+  );
+  console.log(
+    `Wrote ${courses.length} courses, ${noSyllabus.length} missing, ${badSyllabus.length} bad`,
+  );
+}
+
+async function runStats(opts: { syllabiDir: string }) {
+  const { syllabiDir } = opts;
+
+  const spanText = (
+    root: ReturnType<typeof parse>,
+    selector: string,
+  ): string | undefined =>
+    exactlyOne(root.querySelectorAll(selector))?.textContent.trim();
+
+  const credits = new Set<string>();
+  const expects = new Set<string>();
+  const slots = new Set<string>();
+
+  for (const file of await fs.readdir(syllabiDir)) {
+    if (!file.endsWith(".html")) continue;
+    const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
+    const root = parse(html);
+    const credit = spanText(root, "span#credit");
+    const grade = spanText(root, "span#grade");
+    const timetable = spanText(root, "span#timetable");
+    if (credit) credits.add(credit);
+    if (grade) expects.add(grade);
+    if (timetable) slots.add(timetable);
+  }
+
+  const sorted = (s: Set<string>) => [...s].sort();
+
+  console.log("=== credits ===");
+  console.log(sorted(credits).join("\n"));
+  console.log("=== expects ===");
+  console.log(sorted(expects).join("\n"));
+  console.log("=== slots ===");
+  console.log(sorted(slots).join("\n"));
+}
+
+async function runDlKdb() {
+  console.log("Launching browser...");
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    locale: "ja-JP",
+    acceptDownloads: true,
+  });
+  const page = await context.newPage();
+
+  try {
+    console.log("Navigating to https://kdb.tsukuba.ac.jp/");
+    await page.goto("https://kdb.tsukuba.ac.jp/");
+
+    console.log("Waiting for #btnSearch...");
+    await page.waitForSelector("#btnSearch");
+
+    console.log("Clicking #btnSearch...");
+    await page.click("#btnSearch");
+
+    console.log("Waiting for #btnListDownload to become enabled...");
+    await page.waitForSelector("#btnListDownload:not([disabled])");
+
+    console.log("Initiating download...");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.click("#btnListDownload"),
+    ]);
+
+    const filename = download.suggestedFilename();
+    const outputPath = path.resolve(process.cwd(), filename);
+
+    console.log(`Downloading ${filename}...`);
+    await download.saveAs(outputPath);
+
+    console.log(`Saved to ${outputPath}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+const fetchSyllabiCmd = command(
   {
     name: "fetch-syllabi",
     flags: {
@@ -40,39 +196,11 @@ const fetchSyllabi = command(
       console.error("Error: --input, --year, and --output-dir are required");
       process.exit(1);
     }
-
-    const content = await fs.readFile(input, "utf-8");
-    const courseIds = content
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-
-    await fs.mkdir(outputDir, { recursive: true });
-
-    for (const id of courseIds) {
-      if (!isCourseId(id)) {
-        console.warn(`Skipping invalid course ID: ${id}`);
-        continue;
-      }
-
-      const url = `https://kdb.tsukuba.ac.jp/syllabi/${year}/${id}/jpn/${latest ? "0/" : ""}`;
-      console.log(`Fetching ${url}`);
-
-      const response = await fetch(url);
-      if (!response.ok) {
-        console.error(`Failed to fetch ${id}: ${response.status} ${response.statusText}`);
-        continue;
-      }
-
-      const html = await response.text();
-      const outPath = path.join(outputDir, `${id}.html`);
-      await fs.writeFile(outPath, html, "utf-8");
-      console.log(`Saved ${outPath}`);
-    }
+    await runFetchSyllabi({ input, year, outputDir, latest });
   },
 );
 
-const parseSyllabi = command(
+const parseSyllabiCmd = command(
   {
     name: "parse-syllabi",
     flags: {
@@ -94,41 +222,11 @@ const parseSyllabi = command(
       console.error("Error: --syllabi-dir and --output are required");
       process.exit(1);
     }
-
-    const files = await fs.readdir(syllabiDir);
-    const courses: Omit<Extract<SyllabusResult, { kind: "ok" }>, "kind">[] = [];
-    const noSyllabus: CourseId[] = [];
-    const badSyllabus: CourseId[] = [];
-
-    for (const file of files) {
-      if (!file.endsWith(".html")) continue;
-
-      const fileId = file.slice(0, -".html".length);
-      if (!isCourseId(fileId)) {
-        console.warn(`Skipping ${file}: filename is not a valid course ID`);
-        continue;
-      }
-
-      const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
-      const result = parseSyllabus(html);
-
-      if (result.kind === "not-found") {
-        noSyllabus.push(fileId);
-      } else if (result.kind === "bad") {
-        console.warn(`Bad syllabus ${file}: ${result.reason}`);
-        badSyllabus.push(fileId);
-      } else {
-        const { kind: _, ...course } = result;
-        courses.push(course);
-      }
-    }
-
-    await fs.writeFile(output, JSON.stringify({ courses, noSyllabus, badSyllabus }, null, 2), "utf-8");
-    console.log(`Wrote ${courses.length} courses, ${noSyllabus.length} missing, ${badSyllabus.length} bad`);
+    await runParseSyllabi({ syllabiDir, output });
   },
 );
 
-const stats = command(
+const statsCmd = command(
   {
     name: "stats",
     flags: {
@@ -145,86 +243,23 @@ const stats = command(
       console.error("Error: --syllabi-dir is required");
       process.exit(1);
     }
-
-    const spanText = (root: ReturnType<typeof parse>, selector: string): string | undefined =>
-      exactlyOne(root.querySelectorAll(selector))?.textContent.trim();
-
-    const credits = new Set<string>();
-    const expects = new Set<string>();
-    const slots = new Set<string>();
-
-    for (const file of await fs.readdir(syllabiDir)) {
-      if (!file.endsWith(".html")) continue;
-      const html = await fs.readFile(path.join(syllabiDir, file), "utf-8");
-      const root = parse(html);
-      const credit = spanText(root, "span#credit");
-      const grade = spanText(root, "span#grade");
-      const timetable = spanText(root, "span#timetable");
-      if (credit) credits.add(credit);
-      if (grade) expects.add(grade);
-      if (timetable) slots.add(timetable);
-    }
-
-    const sorted = (s: Set<string>) => [...s].sort();
-
-    console.log("=== credits ===");
-    console.log(sorted(credits).join("\n"));
-    console.log("=== expects ===");
-    console.log(sorted(expects).join("\n"));
-    console.log("=== slots ===");
-    console.log(sorted(slots).join("\n"));
+    await runStats({ syllabiDir });
   },
 );
 
-const dlKdb = command(
+const dlKdbCmd = command(
   {
     name: "dl-kdb",
   },
-  async (_argv) => {
-    console.log("Launching browser...");
-    const browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext({
-      locale: "ja-JP",
-      acceptDownloads: true,
-    });
-    const page = await context.newPage();
-
-    try {
-      console.log("Navigating to https://kdb.tsukuba.ac.jp/");
-      await page.goto("https://kdb.tsukuba.ac.jp/");
-
-      console.log("Waiting for #btnSearch...");
-      await page.waitForSelector("#btnSearch");
-
-      console.log("Clicking #btnSearch...");
-      await page.click("#btnSearch");
-
-      console.log("Waiting for #btnListDownload to become enabled...");
-      await page.waitForSelector("#btnListDownload:not([disabled])");
-
-      console.log("Initiating download...");
-      const [download] = await Promise.all([
-        page.waitForEvent("download"),
-        page.click("#btnListDownload"),
-      ]);
-
-      const filename = download.suggestedFilename();
-      const outputPath = path.resolve(process.cwd(), filename);
-
-      console.log(`Downloading ${filename}...`);
-      await download.saveAs(outputPath);
-
-      console.log(`Saved to ${outputPath}`);
-    } finally {
-      await browser.close();
-    }
+  async () => {
+    await runDlKdb();
   },
 );
 
 cli(
   {
     name: "akiko-beedrill",
-    commands: [fetchSyllabi, parseSyllabi, stats, dlKdb],
+    commands: [fetchSyllabiCmd, parseSyllabiCmd, statsCmd, dlKdbCmd],
   },
   () => {
     console.error("Usage: akiko-beedrill <command>");
