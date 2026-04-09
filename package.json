@@ -16,6 +16,7 @@
     "cleye": "^2.3.0",
     "linkedom": "^0.18.12",
     "node-html-parser": "^7.1.0",
-    "playwright": "^1.59.1"
+    "playwright": "^1.59.1",
+    "xlsx": "^0.18.5"
   }
 }

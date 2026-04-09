@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { parse } from "node-html-parser";
 import { chromium } from "playwright";
+import * as XLSX from "xlsx";
 import { CourseId, isCourseId } from "./akiko";
 import { parseSyllabus } from "./parse";
 import type { SyllabusResult } from "./parse";
@@ -164,6 +165,48 @@ async function runDlKdb() {
   }
 }
 
+async function runKdbToCourseIds(opts: { input: string; output: string }) {
+  const { input, output } = opts;
+
+  const workbook = XLSX.readFile(input);
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  const range = XLSX.utils.decode_range(sheet["!ref"] ?? "A1");
+
+  // Find the cell containing "科目番号"
+  let headerCol: number | undefined;
+  let headerRow: number | undefined;
+  outer: for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      if (cell?.v === "科目番号") {
+        headerRow = r;
+        headerCol = c;
+        break outer;
+      }
+    }
+  }
+
+  if (headerRow === undefined || headerCol === undefined) {
+    console.error('Could not find "科目番号" header cell');
+    process.exit(1);
+  }
+
+  const courseIds: CourseId[] = [];
+  for (let r = headerRow + 1; r <= range.e.r; r++) {
+    const cell = sheet[XLSX.utils.encode_cell({ r, c: headerCol })];
+    if (!cell || cell.v === "" || cell.v == null) break;
+    const value = String(cell.v).trim();
+    if (isCourseId(value)) {
+      courseIds.push(value);
+    } else {
+      console.warn(`Skipping unexpected value: ${value}`);
+    }
+  }
+
+  await fs.writeFile(output, courseIds.join("\n") + "\n", "utf-8");
+  console.log(`Wrote ${courseIds.length} course IDs to ${output}`);
+}
+
 const fetchSyllabiCmd = command(
   {
     name: "fetch-syllabi",
@@ -256,14 +299,40 @@ const dlKdbCmd = command(
   },
 );
 
+const kdbToCourseIdsCmd = command(
+  {
+    name: "kdb-to-course-ids",
+    flags: {
+      input: {
+        type: String,
+        description: "KDB Excel file",
+        alias: "i",
+      },
+      output: {
+        type: String,
+        description: "Output file for course IDs",
+        alias: "o",
+      },
+    },
+  },
+  async (argv) => {
+    const { input, output } = argv.flags;
+    if (!input || !output) {
+      console.error("Error: --input and --output are required");
+      process.exit(1);
+    }
+    await runKdbToCourseIds({ input, output });
+  },
+);
+
 cli(
   {
     name: "akiko-beedrill",
-    commands: [fetchSyllabiCmd, parseSyllabiCmd, statsCmd, dlKdbCmd],
+    commands: [fetchSyllabiCmd, parseSyllabiCmd, statsCmd, dlKdbCmd, kdbToCourseIdsCmd],
   },
   () => {
     console.error("Usage: akiko-beedrill <command>");
-    console.error("Commands: fetch-syllabi, parse-syllabi, stats, dl-kdb");
+    console.error("Commands: fetch-syllabi, parse-syllabi, stats, dl-kdb, kdb-to-course-ids");
     process.exit(1);
   },
 );
