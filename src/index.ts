@@ -2,6 +2,7 @@ import { cli, command } from "cleye";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { parse } from "node-html-parser";
+import { chromium } from "playwright";
 import { CourseId, isCourseId } from "./akiko";
 import { parseSyllabus } from "./parse";
 import type { SyllabusResult } from "./parse";
@@ -175,14 +176,59 @@ const stats = command(
   },
 );
 
+const dlKdb = command(
+  {
+    name: "dl-kdb",
+  },
+  async (_argv) => {
+    console.log("Launching browser...");
+    const browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({
+      locale: "ja-JP",
+      acceptDownloads: true,
+    });
+    const page = await context.newPage();
+
+    try {
+      console.log("Navigating to https://kdb.tsukuba.ac.jp/");
+      await page.goto("https://kdb.tsukuba.ac.jp/");
+
+      console.log("Waiting for #btnSearch...");
+      await page.waitForSelector("#btnSearch");
+
+      console.log("Clicking #btnSearch...");
+      await page.click("#btnSearch");
+
+      console.log("Waiting for #btnListDownload to become enabled...");
+      await page.waitForSelector("#btnListDownload:not([disabled])");
+
+      console.log("Initiating download...");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        page.click("#btnListDownload"),
+      ]);
+
+      const filename = download.suggestedFilename();
+      const outputPath = path.resolve(process.cwd(), filename);
+
+      console.log(`Downloading ${filename}...`);
+      await download.saveAs(outputPath);
+
+      console.log(`Saved to ${outputPath}`);
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 cli(
   {
     name: "akiko-beedrill",
-    commands: [fetchSyllabi, parseSyllabi, stats],
+    commands: [fetchSyllabi, parseSyllabi, stats, dlKdb],
   },
   () => {
     console.error("Usage: akiko-beedrill <command>");
-    console.error("Commands: fetch-syllabi, parse-syllabi, stats");
+    console.error("Commands: fetch-syllabi, parse-syllabi, stats, dl-kdb");
     process.exit(1);
   },
 );
